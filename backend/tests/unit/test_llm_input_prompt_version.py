@@ -120,7 +120,9 @@ PINNED: dict[str, dict[str, str]] = {
         # Removing unused app selection and learnings code also leaves notes inputs and output unchanged.
         'notes-17': '1aa328875ac1cda2ab7bdabede041af5272f3d5c8bc9ab095ba6165a1cec0e9a',
         # notes-18 adds the task ownership and implicit-commitment rules (SCA-10325).
-        'notes-18': 'eec55c1ccbb4630426153c3749973a43e8f206d3b7f92609abe9c31e0f950959',
+        # SCA-3682 re-pins notes-18 in place: deleting the killed held-summary mode (K-066, bounded output and no
+        # agent) leaves ordinary notes prompt inputs and output unchanged, so notes-18 checkpoints stay reusable.
+        'notes-18': 'cf19c405a845d9e13005f3abe281f5785c6d3876334a3760615d582ff96c7876',
     },
     # SCA-6066 changes model dispatch authorization. Admitted calls use the
     # same prompt inputs and output schema, so existing L1 checkpoints remain reusable.
