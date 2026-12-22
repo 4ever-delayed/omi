@@ -46,6 +46,7 @@ type sessionRuntime struct {
 	gpu               sessionGPU
 	vendors           map[session.Route]sessionVendor
 	vendorConcurrency int
+	seeder            retentionSeeder
 	close             func()
 }
 
@@ -128,14 +129,7 @@ func openSessionRuntime(ctx, startup context.Context, cfg config, q *queue.Store
 	}
 	registerSessionPrivacy(mux, privacyAuth, privacy)
 	registerRecordRetention(mux, privacyAuth, store)
-	purger := sessionPurger{store: privacy, queue: q, docs: docs,
-		objects: objects,
-		age: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "omi_session_privacy_oldest_pending_purge_age_seconds",
-			Help: "Age of the oldest pending Go session privacy purge, zero when none is pending.",
-		}),
-	}
-	registry.MustRegister(purger.age)
+	purger := sessionPurger{store: privacy, queue: q, docs: docs, objects: objects, purgeMetrics: newPurgeMetrics(registry)}
 	outbox, err := openSessionOutbox(ctx, s.summary, writer)
 	if err != nil {
 		closeRuntime()
@@ -197,6 +191,9 @@ func registerSessionMetrics(registry *prometheus.Registry, store *sessionstore.S
 		}
 	}
 	steps.WithLabelValues("publish", "handoff")
+	for _, outcome := range []string{"open", "blocked", "refused", "error"} {
+		steps.WithLabelValues("retention_seed", outcome)
+	}
 	releases = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "omi_go_batch_paid_release_total",
 		Help: "Paid-plan held-chunk releases by state: processing, none, capped or unpaid."}, []string{"state"})
 	for _, state := range []string{"processing", "none", "capped", "unpaid"} {
@@ -213,6 +210,7 @@ func openSessionStores(ctx, startup context.Context, cfg config, q *queue.Store,
 	}
 	store := sessionstore.New(pool, q)
 	store.DisableAmbientIdleOnly = cfg.session.disableAmbientIdleOnly
+	store.SecondTranscriber = cfg.session.secondTranscriber
 	if stall := cfg.postFenceStall; stall > 0 {
 		store.AfterFence = func(ctx context.Context, handle string) {
 			slog.Warn("go_batch_fault_post_fence_stall", "handle", handle, "stall", stall)
@@ -292,6 +290,7 @@ func (s *sessionRuntime) run(ctx context.Context, logger *slog.Logger) {
 	var group sync.WaitGroup
 	s.startVendors(ctx, &group)
 	group.Go(func() { s.tick(ctx, logger, "summary", 10*time.Second, s.summarize) })
+	group.Go(func() { s.tick(ctx, logger, "retention_seed", 10*time.Second, s.retentionPass) })
 	if s.nativeRecord {
 		group.Go(func() { s.tick(ctx, logger, "promote", time.Second, s.promote) })
 	}
