@@ -323,7 +323,6 @@ tests/unit/test_batch_pipeline_followup_clock.py	9.0
 tests/unit/test_batch_pipeline_followup_desync.py	13.0
 tests/unit/test_batch_pipeline_followup_push.py	12.0
 tests/unit/test_batch_pipeline_followup_reads.py	11.0
-tests/unit/test_batch_pipeline_followup_recent.py	12.0
 tests/unit/test_batch_pipeline_fresh_guard.py	11.0
 tests/unit/test_batch_pipeline_gpu_past_held_head.py	3.0
 tests/unit/test_batch_pipeline_guarded_terminal.py	11.0
@@ -1073,7 +1072,6 @@ tests/unit/test_enrichment_callback_fence.py	10.0
 tests/unit/test_enrichment_callback_parity.py	10.0
 tests/unit/test_enrichment_early_abort.py	3.0
 tests/unit/test_enrichment_fresh_demotion.py	12.0
-tests/unit/test_enrichment_held_backlog.py	15.0
 tests/unit/test_enrichment_llm_cost_metrics_are_scraped.py	11.0
 tests/unit/test_enrichment_redrive.py	5.0
 tests/unit/test_enrichment_route.py	15.0
