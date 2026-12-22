@@ -7,13 +7,14 @@ family availability, not completeness of every possible label selector.
 """
 
 import ast
-import importlib
 import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
-from prometheus_client import Counter, Gauge, Histogram
 
 BACKEND = Path(__file__).resolve().parents[2]
 
@@ -63,32 +64,57 @@ def _module_calls(path):
     return calls
 
 
+# Runs in a fresh interpreter: the in-process registry is shared with every test
+# that ran earlier in the chunk, and any of them may already have created children.
+_INVENTORY_SCRIPT = """
+import importlib, json
+from prometheus_client import Counter, Gauge, Histogram
+metrics = importlib.import_module('utils.metrics')
+gateway_metrics = importlib.import_module('llm_gateway.gateway.metrics')
+for name in ('fallback', 'transcription', 'subscription_events'):
+    importlib.import_module(f'utils.observability.{name}')
+importlib.import_module('utils.stt.stream_close')
+connect = importlib.import_module('utils.stt.connect_metrics')
+connect.initialize_stt_provider_connect_children()
+inventory = {}
+for module in (metrics, gateway_metrics):
+    for metric in vars(module).values():
+        if not isinstance(metric, (Counter, Gauge, Histogram)):
+            continue
+        names = {metric._name}
+        if isinstance(metric, Counter):
+            names = {metric._name + '_total'}
+        elif isinstance(metric, Histogram):
+            names |= {metric._name + suffix for suffix in ('_bucket', '_count', '_sum')}
+        samples = [
+            [s.name, s.labels, s.value] for family in metric.collect() for s in family.samples
+        ]
+        for name in names:
+            inventory[name] = {
+                'gauge': isinstance(metric, Gauge),
+                'labelnames': list(metric._labelnames),
+                'samples': samples,
+            }
+print(json.dumps(inventory))
+"""
+
+
 def _startup_inventory():
     # Only pure instrumentation modules are imported; no servers, pollers or
     # provider clients are started. Import executes their real zero-init paths.
-    metrics = importlib.import_module('utils.metrics')
-    gateway_metrics = importlib.import_module('llm_gateway.gateway.metrics')
-    for name in ('fallback', 'transcription', 'subscription_events'):
-        importlib.import_module(f'utils.observability.{name}')
-    importlib.import_module('utils.stt.stream_close')
-    connect = importlib.import_module('utils.stt.connect_metrics')
     # streaming.py is a heavy provider entrypoint. Prove its startup call is
     # wired, then invoke the same lightweight initializer without importing SDKs.
     assert 'initialize_stt_provider_connect_children' in _module_calls(BACKEND / 'utils/stt/streaming.py')
-    connect.initialize_stt_provider_connect_children()
-    inventory = {}
-    for module in (metrics, gateway_metrics):
-        for metric in vars(module).values():
-            if not isinstance(metric, (Counter, Gauge, Histogram)):
-                continue
-            names = {metric._name}
-            if isinstance(metric, Counter):
-                names = {metric._name + '_total'}
-            elif isinstance(metric, Histogram):
-                names |= {metric._name + suffix for suffix in ('_bucket', '_count', '_sum')}
-            for name in names:
-                inventory[name] = metric
-    return inventory
+    result = subprocess.run(
+        [sys.executable, '-c', _INVENTORY_SCRIPT],
+        cwd=BACKEND,
+        env={k: v for k, v in os.environ.items() if k != 'PYTHONPATH'} | {'PYTHONPATH': str(BACKEND)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+    return json.loads(result.stdout.strip().splitlines()[-1])
 
 
 def _alert_metric_references():
@@ -130,9 +156,9 @@ def test_alert_metrics_have_startup_children_or_declared_sparse_debt(startup_inv
     for name in references:
         metric = inventory[name]
         # Gauges and unlabelled metrics satisfy the requested family contract.
-        if isinstance(metric, Gauge) or not metric._labelnames:
+        if metric['gauge'] or not metric['labelnames']:
             continue
-        if not any(sample.name == name for family in metric.collect() for sample in family.samples):
+        if not any(sample[0] == name for sample in metric['samples']):
             sparse.add(name)
     assert sparse == DECLARED_SPARSE.keys(), (
         f'Undeclared sparse alert metrics: {sorted(sparse - DECLARED_SPARSE.keys())}; '
@@ -149,6 +175,6 @@ def test_close_initializer_is_wired_for_streaming_and_direct_vendor_users():
 
 def test_queue_wait_starts_with_both_lanes_and_no_fabricated_observations(startup_inventory):
     metric = startup_inventory['omi_sync_queue_wait_seconds_count']
-    samples = [sample for family in metric.collect() for sample in family.samples]
-    assert {sample.labels['lane'] for sample in samples} == {'fresh', 'backfill'}
-    assert all(sample.value == 0 for sample in samples if sample.name.endswith(('_count', '_sum')))
+    samples = metric['samples']
+    assert {labels['lane'] for _, labels, _ in samples} == {'fresh', 'backfill'}
+    assert all(value == 0 for name, _, value in samples if name.endswith(('_count', '_sum')))
